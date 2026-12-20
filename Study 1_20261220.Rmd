@@ -1,0 +1,276 @@
+ ---
+title: "Analytical code for Study 1; Mothers and Fathers Differ in their Perceptions of Young Children's Minds"
+author: "Julia Garon-Bissonnette"
+date: "2025-06-06"
+output: html_document
+---
+# Read in data and load packages
+```{r}
+
+library(tidyverse)
+library(pastecs)
+library(lme4)
+library(lmerTest)
+library(lmtest)
+library(emmeans)
+library(performance)
+library(effsize)
+library(sandwich)
+
+options(scipen = 999, digits = 3)
+PPBMP <-read.csv("study1_deidentified.csv")
+
+```
+# Demographics
+```{r}
+
+stat.desc(PPBMP$parent_age) 
+stat.desc(PPBMP$child_age_months) 
+
+Race <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%     
+  count(Site, parent_race_txt) %>%
+  mutate(prop = prop.table(n))
+
+Childsex <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%     
+  count(Site, child_female) %>%
+  mutate(prop = prop.table(n))
+
+Ethnicity <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%     
+  count(Site, parent_latinx_txt) %>%
+  mutate(prop = prop.table(n))
+
+Female <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%        
+  count(Site, parent_female) %>%
+  mutate(prop = prop.table(n))
+
+Childfemale <- PPBMP %>%
+  dplyr::mutate(Site = 1) %>%
+  dplyr::group_by(Site) %>%     
+  dplyr::count(Site, child_female) %>%
+  dplyr::mutate(prop = prop.table(n))
+
+Education <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%     
+  count(Site, parent_education_txt) %>%
+  mutate(prop = prop.table(n))
+
+MaritalStatus <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%        
+  count(Site, marital_status_txt) %>%
+  mutate(prop = prop.table(n))
+
+EmployStatus <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%       
+  count(Site, employment_status_txt) %>%
+  mutate(prop = prop.table(n))
+
+Income <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%        
+  count(Site, annual_income_txt) %>%
+  mutate(prop = prop.table(n))
+
+ChildInHome <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%        
+  count(Site, in_home_child) %>%
+  mutate(prop = prop.table(n))
+
+TotChildren <- PPBMP %>%
+  mutate(Site = 1) %>%
+  group_by(Site) %>%        
+  count(Site, current_num_children) %>%
+  mutate(prop = prop.table(n))
+
+Gender <- PPBMP %>%
+  dplyr::select(id,
+         family_id,
+         parent_female,
+         seriousrelationship,
+         bparentrelationship,
+         nonromantic_caregiver,
+         other_caregiver,
+         other_caregiver_txt,
+         marital_status,
+         marital_status_txt) %>%
+  arrange(family_id) %>%
+  mutate(parentnum = sequence(rle(as.character(family_id))$lengths)) %>%
+  dplyr::select(-id) %>%
+  pivot_wider(names_from = parentnum,
+              values_from = c(
+                parent_female,
+                seriousrelationship,
+                bparentrelationship,
+                nonromantic_caregiver,
+                other_caregiver,
+                other_caregiver_txt,
+                marital_status,
+                marital_status_txt)) %>%
+  mutate(samegender = case_when(parent_female_1 == 1 & parent_female_2 == 1 ~ 1,
+                                parent_female_1 == 0 & parent_female_2 == 0 ~ 1,
+                                parent_female_1 == 1 & parent_female_2 == 0 ~ 0,
+                                parent_female_1 == 0 & parent_female_2 == 1 ~ 0))
+
+TwoParent <- Gender %>%
+  filter(!is.na(parent_female_2))
+
+OneParent <- Gender %>%
+  filter(is.na(parent_female_2))
+
+
+PPBMP %>%
+  group_by(parent_female) %>%   
+  summarise(
+    n = sum(!is.na(wdw_wkday)),
+    mean = round(mean(wdw_wkday, na.rm = TRUE), 2),
+    sd = round(sd(wdw_wkday, na.rm = TRUE), 2),
+    pct_12plus = round(100 * mean(wdw_wkday >= 12, na.rm = TRUE), 1)
+  )
+
+#test diff
+time_gender <- lm(wdw_wkday ~ parent_female, data = PPBMP)
+time_gender_c <- coeftest(time_gender, vcov = vcovCL, cluster = ~ family_id)
+time_gender_c
+confint(time_gender_c)
+
+#demo by parent gender
+parent_age_desc <- PPBMP %>%
+  group_by(parent_female) %>%
+  group_modify(~ as.data.frame(t(stat.desc(.x$parent_age)))) %>%
+  ungroup()
+
+Race <- PPBMP %>%
+  dplyr::group_by(parent_female) %>%
+  dplyr::count(parent_race_txt) %>%
+  dplyr::mutate(prop = prop.table(n)) %>%
+  dplyr::ungroup()
+
+Ethnicity <- PPBMP %>%
+  group_by(parent_female) %>%
+  count(parent_latinx_txt) %>%
+  mutate(prop = prop.table(n)) %>%
+  ungroup()
+
+Education <- PPBMP %>%
+  group_by(parent_female) %>%
+  count(parent_education_txt) %>%
+  mutate(prop = prop.table(n)) %>%
+  ungroup()
+
+```
+# Descriptives
+```{r}
+
+mp_vars <- c("mp_total", "mp_bodsen", "mp_negaff", "mp_soccon", "mp_cogcon")
+
+#overall
+PPBMP %>%
+  dplyr::summarise(across(all_of(mp_vars),
+                   list(M = ~mean(.x, na.rm = TRUE),
+                        SD = ~sd(.x, na.rm = TRUE))))
+
+#by parent gender 
+PPBMP %>%
+  dplyr::mutate(parent_female = factor(parent_female, levels = c(0, 1),
+                               labels = c("Fathers", "Mothers"))) %>%
+  pivot_longer(all_of(mp_vars), names_to = "variable", values_to = "score") %>%
+  dplyr::group_by(variable, parent_female) %>%
+  dplyr::summarise(M  = mean(score, na.rm = TRUE),
+            SD = sd(score, na.rm = TRUE),
+            n  = sum(!is.na(score)), .groups = "drop") %>%
+  dplyr::mutate(across(c(M, SD), ~sprintf("%.2f", .x))) %>%
+  pivot_wider(names_from = parent_female, values_from = c(M, SD, n),
+              names_glue = "{parent_female}_{.value}") %>%
+  dplyr::select(variable, starts_with("Mothers"), starts_with("Fathers")) %>%
+  dplyr::mutate(variable = factor(variable, levels = mp_vars)) %>%
+  arrange(variable)
+
+```
+# Gender differences in MP of preschool age children
+```{r}
+
+MP_long <- PPBMP %>%
+  dplyr::select(
+    id, family_id, parent_female,
+    mp_negaff, mp_cogcon, mp_bodsen, mp_soccon,
+    child_age_months, parent_education, partner_educ
+  ) %>%
+  dplyr::mutate(
+    parenteduc = dplyr::if_else(parent_female == 1, parent_education, partner_educ)
+  ) %>%
+  dplyr::mutate(across(
+    .cols = starts_with("mp_"),
+    .fns = ~ scale(.)[,1],
+    .names = "Z{.col}"
+  )) %>%
+  tidyr::pivot_longer(
+    cols = starts_with("Zmp_"),
+    names_to = "scale",
+    values_to = "score"
+  ) %>%
+  dplyr::select(id, family_id, parent_female, parenteduc, scale, score, child_age_months) %>%
+  dplyr::mutate(scale = as.factor(scale))
+
+#contrasts (effect coded)
+contrasts(MP_long$scale) <- contr.sum(4) * 0.25
+
+#single mixed effects model with fixed effects of parent gender, subscale, parent gender x subscale, and random effects of participant ID and family ID
+model_mp_ppb <- lmer(
+  score ~ parent_female * scale + (1 | family_id/id),
+  data = MP_long, REML = FALSE
+)
+summary(model_mp_ppb)
+performance(model_mp_ppb)
+
+#omnibus interaction between gender and scale
+anova(model_mp_ppb)
+
+#simple effects
+emm <- emmeans(model_mp_ppb, ~ parent_female | scale)
+contrast(emm, method = list("parent_female1 - parent_female0" = c(-1, 1)))
+
+#calculate cohen's d for gender differences
+cohens_d_total <-cohen.d(PPBMP$mp_total ~ PPBMP$parent_female, conf.level = 0.90)
+print(cohens_d_total)
+
+cohens_d_negaff <-cohen.d(PPBMP$mp_negaff ~ PPBMP$parent_female, conf.level = 0.90)
+print(cohens_d_negaff)
+
+cohens_d_cogcon <-cohen.d(PPBMP$mp_cogcon ~ PPBMP$parent_female, conf.level = 0.90)
+print(cohens_d_cogcon)
+
+cohens_d_bodsen <-cohen.d(PPBMP$mp_bodsen ~ PPBMP$parent_female, conf.level = 0.90)
+print(cohens_d_bodsen)
+
+cohens_d_soccon <-cohen.d(PPBMP$mp_soccon ~ PPBMP$parent_female, conf.level = 0.90)
+print(cohens_d_soccon)
+
+```
+
+# fdr correction
+
+```{r}
+
+emm_s1 <- emmeans(model_mp_ppb, ~ parent_female | scale)
+
+s1_fdr <- summary(contrast(emm_s1,
+                           method = list("parent_female1 - parent_female0" = c(-1, 1)))) %>%
+  as_tibble() %>%
+  mutate(p_fdr = p.adjust(p.value, method = "BH")) %>%
+  mutate(across(c(estimate, SE, df, t.ratio, p.value, p_fdr), ~ round(.x, 3)),
+         survives = p_fdr < .05)
+
+s1_fdr
+
+```

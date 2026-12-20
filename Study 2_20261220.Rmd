@@ -1,0 +1,1697 @@
+---
+title: "Analytical code for Study 2; Mothers and Fathers Differ in their Perceptions of Young Children's Minds"
+author: "Julia Garon-Bissonnette"
+date: "2025-06-06"
+output: html_document
+---
+# Read in data and load packages
+```{r}
+
+library(tidyr)
+library(dplyr)
+library(readr)
+library(tidyverse)
+library(lubridate)
+library(pastecs)
+library(lme4)
+library(lmerTest)   
+library(lmtest)
+library(effsize)
+library(ggplot2)       
+library(Hmisc)
+library(psych)         
+library(plyr)         
+library(ggthemes)
+library(patchwork)
+library(emmeans)
+library(interactions)
+library(performance)
+library(lavaan)
+library(sandwich)
+library(lmtest)
+library(ggpp)
+
+options(scipen = 999, digits = 5)
+MP_long_bothCG <- read_csv("study2_de-identified.csv", show_col_types = FALSE)
+
+```
+#=================================================================###descriptive statistics
+```{r}
+
+#number of families and individuals
+n_distinct(MP_long_bothCG$family_id)
+n_distinct(MP_long_bothCG$CG_id)
+
+#number of families with two participating parents
+MP_long_bothCG %>%
+  dplyr::group_by(family_id) %>%
+  dplyr::summarize(unique_cg = dplyr::n_distinct(CG_id), .groups = "drop") %>%
+  dplyr::filter(unique_cg > 1) %>%
+  dplyr::summarize(num_families = dplyr::n())
+
+#n by timepoint
+nrow(subset(MP_long_bothCG, timepoint == 1))
+nrow(subset(MP_long_bothCG, timepoint == 6))
+nrow(subset(MP_long_bothCG, timepoint == 12))
+nrow(subset(MP_long_bothCG, timepoint == 18))
+nrow(subset(MP_long_bothCG, timepoint == 36))
+
+#demo dataframe
+MP_demo_wide <- MP_long_bothCG %>%
+  distinct(CG_id, .keep_all = TRUE) %>%
+  dplyr::select(family_id, CG_id, CG, parentgender, age, ethnicity, race, 
+         edu, dem_numcurrentchild_nb, annualinc, dem_incomeneeds_nb,
+         dem_childage_months_nb, dem_childage_months_session_6mo,
+         dem_childage_months_12mo, dem_childage_months_18mo,
+         dem_childage_months_36mo, child_sex)
+
+MP_demo_wide %>%
+  dplyr::count(parentgender)
+
+#descriptive statistics
+Mage <- mean(MP_demo_wide$age, na.rm = TRUE)
+SDage <- sd(MP_demo_wide$age, na.rm = TRUE) 
+
+#race 
+freq_race <- table(MP_demo_wide$race)
+percent_race <- prop.table(freq_race) * 100
+race <- data.frame(
+  Frequency = freq_race,
+  Percentage = round(percent_race, 2)
+)
+print(race)
+
+#ethinicity
+freq_eth <- table(MP_demo_wide$ethnicity)
+percent_eth <- prop.table(freq_eth) * 100
+eth <- data.frame(
+  Frequency = freq_eth,
+  Percentage = round(percent_eth, 2)
+)
+print(eth)
+
+#education
+freq_edu <- table(MP_demo_wide$edu)
+percent_edu <- prop.table(freq_edu) * 100
+edu <- data.frame(
+  Frequency = freq_edu,
+  Percentage = round(percent_edu, 2)
+)
+print(edu)
+
+#household income
+library(dplyr)
+
+# One income value per family: prefer CG1, fall back to CG2
+family_income <- MP_demo_wide %>%
+  filter(!is.na(annualinc)) %>%                    # drop missing incomes first
+  mutate(cg_rank = if_else(CG == "CG1", 1, 2)) %>% # CG1 gets priority
+  arrange(family_id, cg_rank) %>%
+  group_by(family_id) %>%
+  slice(1) %>%                                     # keep CG1 if present, else CG2
+  ungroup() %>%
+  select(family_id, annualinc)
+
+# Frequency table on the family-level data
+freq_income <- table(family_income$annualinc)
+percent_income <- prop.table(freq_income) * 100
+
+income <- data.frame(
+  Category   = names(freq_income),
+  Frequency  = as.vector(freq_income),
+  Percentage = round(as.vector(percent_income), 2)
+)
+print(income)
+
+mean_inctoneeds <- mean(MP_demo_wide$dem_incomeneeds_nb, na.rm = TRUE)
+sd_inctoneeds <- sd(MP_demo_wide$dem_incomeneeds_nb, na.rm = TRUE)
+
+#childsex
+family_demo <- MP_demo_wide %>%
+  mutate(cg_rank = if_else(CG == "CG1", 1, 2)) %>%
+  arrange(family_id, cg_rank) %>%
+  group_by(family_id) %>%
+  dplyr::summarise(
+    annualinc = dplyr::first(na.omit(annualinc)),
+    child_sex = dplyr::first(na.omit(child_sex)),
+    .groups = "drop"
+  )
+
+nrow(family_demo)                          # expect 277
+table(family_demo$child_sex, useNA = "ifany")
+
+#selecting only mothers because child age reported by mothers
+childage <- MP_demo_wide %>%
+  filter(str_ends(CG_id, "_1"))
+
+mean_1m <- mean(childage$dem_childage_months_nb, na.rm = TRUE)
+sd_1m <- sd(childage$dem_childage_months_nb, na.rm = TRUE)
+range_1m <- range(childage$dem_childage_months_nb, na.rm = TRUE)
+
+mean_6m <- mean(childage$dem_childage_months_session_6mo, na.rm = TRUE)
+sd_6m <- sd(childage$dem_childage_months_session_6mo, na.rm = TRUE)
+range_6m <- range(childage$dem_childage_months_session_6mo, na.rm = TRUE)
+
+mean_12m <- mean(childage$dem_childage_months_12mo, na.rm = TRUE)
+sd_12m <- sd(childage$dem_childage_months_12mo, na.rm = TRUE)
+range_12m <- range(childage$dem_childage_months_12mo, na.rm = TRUE)
+
+mean_18m <- mean(childage$dem_childage_months_18mo, na.rm = TRUE)
+sd_18m <- sd(childage$dem_childage_months_18mo, na.rm = TRUE)
+range_18m <- range(childage$dem_childage_months_18mo, na.rm = TRUE)
+
+mean_36m <- mean(childage$dem_childage_months_36mo, na.rm = TRUE)
+sd_36m <- sd(childage$dem_childage_months_36mo, na.rm = TRUE)
+range_36m <- range(childage$dem_childage_months_36mo, na.rm = TRUE)
+
+#separated by parent gender
+
+#descriptive statistics
+parent_age <- MP_demo_wide %>%
+  dplyr::group_by(parentgender) %>%
+  dplyr::summarise(
+    N = sum(!is.na(age)),
+    Mean = mean(age, na.rm = TRUE),
+    SD = sd(age, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(parent_age)
+
+#race 
+
+#function to calculate frequencies and percentages separately for categorical variables
+get_demographics <- function(data, variable) {
+
+  data %>%
+    filter(!is.na(.data[[variable]])) %>%
+    group_by(parentgender) %>%
+    dplyr::count(category = .data[[variable]], name = "Frequency") %>%
+    group_by(parentgender) %>%
+    mutate(
+      Percentage = round(Frequency / sum(Frequency) * 100, 2)
+    ) %>%
+    ungroup()
+}
+
+race <- get_demographics(MP_demo_wide, "race")
+print(race)
+
+eth <- get_demographics(MP_demo_wide, "ethnicity")
+print(eth)
+
+edu <- get_demographics(MP_demo_wide, "edu")
+print(edu)
+
+#get ID other race
+MP_demo_wide %>% filter(race == 6)
+
+# Print every row, not just the first 10 (tibbles truncate by default)
+MP_demo_wide %>% filter(race == 6) %>% print(n = Inf)
+
+```
+#=================================================================### Descriptive statistics MP 
+```{r}
+
+mp_vars <- c("mp_total", "mp_bodsen", "mp_negaff", "mp_soccon", "mp_cogcon")
+
+desc_s2 <- MP_long_bothCG %>%
+  dplyr::mutate(parentgender = factor(parentgender, levels = c(0, 1),
+                               labels = c("Fathers", "Mothers"))) %>%
+  pivot_longer(all_of(mp_vars), names_to = "variable", values_to = "score") %>%
+  dplyr::group_by(variable, timepoint, parentgender) %>%
+  dplyr::summarise(M  = mean(score, na.rm = TRUE),
+            SD = sd(score, na.rm = TRUE),
+            n  = sum(!is.na(score)), .groups = "drop") %>%
+  dplyr::mutate(across(c(M, SD), ~sprintf("%.2f", .x))) %>%
+  pivot_wider(names_from = parentgender, values_from = c(M, SD, n),
+              names_glue = "{parentgender}_{.value}") %>%
+  dplyr::select(variable, timepoint, starts_with("Mothers"), starts_with("Fathers")) %>%
+  dplyr::mutate(variable = factor(variable, levels = mp_vars)) %>%
+  arrange(timepoint, variable)
+
+desc_s2
+
+#not separated by mothers and fathers
+desc_s2_all <- MP_long_bothCG %>%
+  pivot_longer(all_of(mp_vars), names_to = "variable", values_to = "score") %>%
+  dplyr::group_by(variable, timepoint) %>%
+  dplyr::summarise(M  = mean(score, na.rm = TRUE),
+                   SD = sd(score, na.rm = TRUE),
+                   n  = sum(!is.na(score)), .groups = "drop") %>%
+  dplyr::mutate(across(c(M, SD), ~sprintf("%.2f", .x))) %>%
+  dplyr::mutate(variable = factor(variable, levels = mp_vars)) %>%
+  arrange(timepoint, variable)
+
+desc_s2_all
+
+```
+#=================================================================### Aim 1 - model selection
+```{r}
+
+#rescaling and centering time 
+MP_long_bothCG <- MP_long_bothCG %>%
+  dplyr::mutate(time = case_when(
+    timepoint == 1  ~ 0, timepoint == 6  ~ 1, timepoint == 12 ~ 2, timepoint == 18 ~ 3,timepoint == 36 ~ 4 ))
+
+MP_long_bothCG <- MP_long_bothCG %>%
+  dplyr::mutate(time_centered = time - mean(time))
+
+#####MP TOTAL#####
+
+#no growth model
+ng_model <- lmer(mp_total ~ 1 + (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(ng_model)
+confint(ng_model, method = "Wald")
+
+#linear growth model
+ln_model <- lmer(mp_total ~ time_centered + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(ln_model)
+confint(ln_model, method = "Wald")
+
+#quadratic growth model
+quad_model <- lmer(mp_total ~ time_centered + I(time_centered^2) + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(quad_model)
+confint(quad_model, method = "Wald")
+performance(quad_model) #to get ICC
+
+#comparing models
+anova(ng_model, ln_model)
+anova(ng_model, ln_model)$Chisq
+anova(ln_model, quad_model)
+anova(ln_model, quad_model)$Chisq
+
+#visualization
+
+#predicted scores
+time_seq <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+#linear
+linear_predictions <- data.frame(
+  time_centered = time_seq,
+  predicted = fixef(quad_model)["(Intercept)"] + fixef(quad_model)["time_centered"] * time_seq,
+  trend = "Linear"
+)
+#quadratic
+quadratic_predictions <- data.frame(
+  time_centered = time_seq,
+  predicted = fixef(quad_model)["(Intercept)"] +
+              fixef(quad_model)["time_centered"] * time_seq +
+              fixef(quad_model)["I(time_centered^2)"] * time_seq^2,
+  trend = "Quadratic"
+)
+trend_data <- rbind(linear_predictions, quadratic_predictions)
+
+#plot both trends and individual growth
+growth_mp_total <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_total)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) + 
+  geom_line(data = trend_data, aes(x = time_centered, y = predicted, color = trend), size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Mind Perception Total",
+    title = "1A. Mind Perception Total",
+    color = "Trend"
+  ) +
+    scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "bottom"
+  )
+
+#####NEGATIVE AFFECT#####
+
+#no growth model
+na_ng_model <- lmer(mp_negaff ~ 1 + (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(na_ng_model)
+confint(na_ng_model, method = "Wald")
+
+#linear growth model
+na_ln_model <- lmer(mp_negaff ~ time_centered + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(na_ln_model)
+confint(na_ln_model, method = "Wald")
+
+#quadratic growth model
+na_quad_model <- lmer(mp_negaff ~ time_centered + I(time_centered^2) + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(na_quad_model)
+confint(na_quad_model, method = "Wald")
+performance(na_quad_model) #to get ICC
+
+#comparing models
+anova(na_ng_model, na_ln_model)
+anova(na_ng_model, na_ln_model)$Chisq
+anova(na_ln_model, na_quad_model)
+anova(na_ln_model, na_quad_model)$Chisq
+
+#visualization
+
+#predicted scores
+time_seq_na <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+#linear
+linear_predictions_na <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(na_quad_model)["(Intercept)"] + fixef(na_quad_model)["time_centered"] * time_seq,
+  trend = "Linear"
+)
+#quadratic
+quadratic_predictions_na <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(na_quad_model)["(Intercept)"] +
+              fixef(na_quad_model)["time_centered"] * time_seq_na +
+              fixef(na_quad_model)["I(time_centered^2)"] * time_seq_na^2,
+  trend = "Quadratic"
+)
+trend_data_na <- rbind(linear_predictions_na, quadratic_predictions_na)
+
+#plot both trends and individual growth
+growth_na <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_negaff)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_na, aes(x = time_centered, y = predicted, color = trend), size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Negative Affect",
+    title = "1C. Negative Affect",
+    color = "Trend"
+  ) +
+    scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "none" #hide legend to only have one printed in patchwork
+  )
+
+#####COGNITION AND CONTROL#####
+
+#no growth model
+cc_ng_model <- lmer(mp_cogcon ~ 1 + (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(cc_ng_model)
+confint(cc_ng_model, method = "Wald") 
+
+#linear growth model
+cc_ln_model <- lmer(mp_cogcon ~ time_centered + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(cc_ln_model)
+confint(cc_ln_model, method = "Wald")
+
+#quadratic growth model
+cc_quad_model <- lmer(mp_cogcon ~ time_centered + I(time_centered^2) + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE, control = lmerControl(optimizer = "bobyqa"))
+summary(cc_quad_model)
+confint(cc_quad_model, method = "Wald")
+performance(cc_quad_model) #to get ICC
+
+#comparing models
+anova(cc_ng_model, cc_ln_model)
+anova(cc_ng_model, cc_ln_model)$Chisq
+anova(cc_ln_model, cc_quad_model)
+anova(cc_ln_model, cc_quad_model)$Chisq
+
+#visualization
+
+#predicted scores
+time_seq_cc <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+#linear
+linear_predictions_cc <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(cc_quad_model)["(Intercept)"] + fixef(cc_quad_model)["time_centered"] * time_seq,
+  trend = "Linear"
+)
+#quadratic
+quadratic_predictions_cc <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(cc_quad_model)["(Intercept)"] +
+              fixef(cc_quad_model)["time_centered"] * time_seq_cc +
+              fixef(cc_quad_model)["I(time_centered^2)"] * time_seq_cc^2,
+  trend = "Quadratic"
+)
+trend_data_cc <- rbind(linear_predictions_cc, quadratic_predictions_cc)
+
+#plot both trends and individual growth
+growth_cc <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_cogcon)) +
+    geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  
+  geom_line(data = trend_data_cc, aes(x = time_centered, y = predicted, color = trend), size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Cognition and Control",
+    title = "1E. Cognition and Control",
+    color = "Trend"
+  ) +
+    scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "none" #hide legend to only have one printed in patchwork
+  )
+
+#####BODILY SENSATIONS#####
+
+#no growth model
+bs_ng_model <- lmer(mp_bodsen ~ 1 + (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(bs_ng_model)
+confint(bs_ng_model, method = "Wald")
+
+#linear growth model
+bs_ln_model <- lmer(mp_bodsen ~ time_centered + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(bs_ln_model)
+confint(bs_ln_model, method = "Wald")
+
+#quadratic growth model
+bs_quad_model <- lmer(mp_bodsen ~ time_centered + I(time_centered^2) + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(bs_quad_model)
+confint(bs_quad_model, method = "Wald")
+performance(bs_quad_model) #to get ICC
+
+#comparing models
+anova(bs_ng_model, bs_ln_model)
+anova(bs_ng_model, bs_ln_model)$Chisq
+anova(bs_ln_model, bs_quad_model)
+anova(bs_ln_model, bs_quad_model)$Chisq
+
+#visualization
+
+#predicted scores
+time_seq_bs <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+#linear
+linear_predictions_bs <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(bs_quad_model)["(Intercept)"] + fixef(bs_quad_model)["time_centered"] * time_seq,
+  trend = "Linear"
+)
+#quadratic
+quadratic_predictions_bs <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(bs_quad_model)["(Intercept)"] +
+              fixef(bs_quad_model)["time_centered"] * time_seq_bs +
+              fixef(bs_quad_model)["I(time_centered^2)"] * time_seq_bs^2,
+  trend = "Quadratic"
+)
+trend_data_bs <- rbind(linear_predictions_bs, quadratic_predictions_bs)
+
+#plot both trends and individual growth
+growth_bs <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_bodsen)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) + 
+  geom_line(data = trend_data_bs, aes(x = time_centered, y = predicted, color = trend), size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Bodily Sensations",
+    title = "1B. Bodily Sensations",
+    color = "Trend"
+  ) +
+    scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "none" #hide legend to only have one printed in patchwork
+  )
+
+#####SOCIAL CONNECTION#####
+
+#no growth model
+sc_ng_model <- lmer(mp_soccon ~ 1 + (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(sc_ng_model)
+confint(sc_ng_model, method = "Wald")
+
+#linear growth model
+sc_ln_model <- lmer(mp_soccon ~ time_centered + (time_centered | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(sc_ln_model)
+confint(sc_ln_model, method = "Wald")
+
+isSingular(sc_ln_model, tol = 1e-5) #model is singular; dropping the correlation between random  lope and intercept for participants
+
+sc_ln_model2 <- lmer(mp_soccon ~ time_centered + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(sc_ln_model)
+confint(sc_ln_model, method = "Wald")
+
+#quadratic growth model
+sc_quad_model <- lmer(mp_soccon ~ time_centered + I(time_centered^2) + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE
+)
+summary(sc_quad_model)
+confint(sc_quad_model, method = "Wald")
+performance(sc_quad_model) #to get ICC
+
+#comparing models
+anova(sc_ng_model, sc_ln_model2)
+anova(sc_ng_model, sc_ln_model2)$Chisq
+anova(sc_ln_model2, sc_quad_model)
+anova(sc_ln_model2, sc_quad_model)$Chisq
+
+#visualization
+
+#predicted scores
+time_seq_sc <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+#linear
+linear_predictions_sc <- data.frame(
+  time_centered = time_seq_sc,
+  predicted = fixef(sc_quad_model)["(Intercept)"] + fixef(sc_quad_model)["time_centered"] * time_seq,
+  trend = "Linear"
+)
+#quadratic
+quadratic_predictions_sc <- data.frame(
+  time_centered = time_seq_sc,
+  predicted = fixef(sc_quad_model)["(Intercept)"] +
+              fixef(sc_quad_model)["time_centered"] * time_seq_cc +
+              fixef(sc_quad_model)["I(time_centered^2)"] * time_seq_cc^2,
+  trend = "Quadratic"
+)
+trend_data_sc <- rbind(linear_predictions_sc, quadratic_predictions_sc)
+
+#plot both trends and individual growth
+growth_sc <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_soccon)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey80", size = 2) + 
+  geom_line(data = trend_data_sc, aes(x = time_centered, y = predicted, color = trend), size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Social Connection",
+    title = "1D. Social Connection",
+    color = "Trend"
+  ) +
+  scale_x_continuous(
+    breaks = c(0, 1, 2, 3, 4),
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+   scale_y_continuous(
+    limits = c(0, 100)  
+  ) +
+      scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "none" #hide legend to only have one printed in patchwork
+  )
+
+unconditional_growth <- growth_mp_total + growth_bs + growth_na + growth_sc + growth_cc + 
+  plot_layout(ncol = 2, guides = "collect") & 
+  theme(
+    legend.position = "bottom", 
+    text = element_text(size = 26),  # General text size
+    plot.title = element_text(size = 26)  # Adjust title size specifically
+  )
+ggsave("unconditional_growth.png", plot = unconditional_growth, width = 12, height = 17, dpi = 300)
+
+#Mean levels at one month 
+
+#transpose from long to wide at keep only 1 month
+MP_36months_wide_1 <- MP_long_bothCG %>%
+  dplyr::filter(timepoint == 1) %>%
+  dplyr::select(family_id, CG_id, CG, parentgender, mp_total, mp_negaff, mp_cogcon, mp_bodsen, mp_soccon)
+
+mean(MP_36months_wide_1$mp_total, na.rm = TRUE)
+sd(MP_36months_wide_1$mp_total, na.rm = TRUE)
+
+mean(MP_36months_wide_1$mp_negaff, na.rm = TRUE)
+sd(MP_36months_wide_1$mp_negaff, na.rm = TRUE)
+
+mean(MP_36months_wide_1$mp_cogcon, na.rm = TRUE)
+sd(MP_36months_wide_1$mp_cogcon, na.rm = TRUE)
+
+mean(MP_36months_wide_1$mp_bodsen, na.rm = TRUE)
+sd(MP_36months_wide_1$mp_bodsen, na.rm = TRUE)
+
+mean(MP_36months_wide_1$mp_soccon, na.rm = TRUE)
+sd(MP_36months_wide_1$mp_soccon, na.rm = TRUE)
+
+```
+#=================================================================### Aim 1 - gender differences
+```{r}
+
+#####MP TOTAL#####
+
+#testing parent gender differences in MP total score (quadratic growth)
+gender_mp_quad <- lmer(mp_total ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+                       (time_centered | CG_id) + (1 | family_id), 
+                       data = MP_long_bothCG, REML = FALSE)
+summary(gender_mp_quad)
+confint(gender_mp_quad, method = "Wald")
+
+#visualization 
+# Generate a sequence of time points
+time_seq_mp <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+
+#Fathers predictions
+fathers_linear <- data.frame(
+  time_centered = time_seq_mp,
+  predicted = fixef(gender_mp_quad)["(Intercept)"] + 
+              fixef(gender_mp_quad)["time_centered"] * time_seq_mp,
+  trend = "Linear",
+  parentgender = "Fathers"
+)
+
+fathers_quadratic <- data.frame(
+  time_centered = time_seq_mp,
+  predicted = fixef(gender_mp_quad)["(Intercept)"] + 
+              fixef(gender_mp_quad)["time_centered"] * time_seq_mp + 
+              fixef(gender_mp_quad)["I(time_centered^2)"] * time_seq_mp^2,
+  trend = "Quadratic",
+  parentgender = "Fathers"
+)
+
+#Mothers predictions
+mothers_linear <- data.frame(
+  time_centered = time_seq_mp,
+  predicted = fixef(gender_mp_quad)["(Intercept)"] + 
+              fixef(gender_mp_quad)["parentgender"] + 
+              fixef(gender_mp_quad)["time_centered"] * time_seq_mp + 
+              fixef(gender_mp_quad)["time_centered:parentgender"] * time_seq_mp,
+  trend = "Linear",
+  parentgender = "Mothers"
+)
+
+mothers_quadratic <- data.frame(
+  time_centered = time_seq_mp,
+  predicted = fixef(gender_mp_quad)["(Intercept)"] + 
+              fixef(gender_mp_quad)["parentgender"] + 
+              fixef(gender_mp_quad)["time_centered"] * time_seq_mp + 
+              fixef(gender_mp_quad)["time_centered:parentgender"] * time_seq_mp + 
+              fixef(gender_mp_quad)["I(time_centered^2)"] * time_seq_mp^2 + 
+              fixef(gender_mp_quad)["parentgender:I(time_centered^2)"] * time_seq_mp^2,
+  trend = "Quadratic",
+  parentgender = "Mothers"
+)
+
+#combine predictions
+trend_data_mp <- rbind(fathers_linear, fathers_quadratic,
+                       mothers_linear, mothers_quadratic)
+
+#plot all predictions
+growth_mp_gender <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_total)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_mp, aes(x = time_centered, y = predicted, 
+                                      color = parentgender, linetype = trend), 
+            size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Mind Perception Total",
+    title = "1A. Mind Perception Total",
+    color = "Parent Gender",
+    linetype = "Trend"
+  ) +
+  scale_linetype_manual(values = c("Linear" = "dotted", 
+                                   "Quadratic" = "solid")) +
+        scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "right"
+  )
+
+#####NEGATIVE AFFECT#####
+
+#testing parent gender differences in MP Negative Affect (quadratic growth)
+gender_na_quad <- lmer(mp_negaff ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+                   (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_na_quad)
+confint(gender_na_quad, method = "Wald")
+
+#visualization 
+
+# Generate a sequence of time points
+time_seq_na <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+
+#Fathers predictions
+
+fathers_linear <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(gender_na_quad)["(Intercept)"] + 
+              fixef(gender_na_quad)["time_centered"] * time_seq_na,
+  trend = "Linear",
+  parentgender = "Fathers"
+)
+
+fathers_quadratic <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(gender_na_quad)["(Intercept)"] + 
+              fixef(gender_na_quad)["time_centered"] * time_seq_na + 
+              fixef(gender_na_quad)["I(time_centered^2)"] * time_seq_na^2,
+  trend = "Quadratic",
+  parentgender = "Fathers"
+)
+
+#Mothers predictions
+mothers_linear <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(gender_na_quad)["(Intercept)"] + 
+              fixef(gender_na_quad)["parentgender"] + 
+              fixef(gender_na_quad)["time_centered"] * time_seq_na + 
+              fixef(gender_na_quad)["time_centered:parentgender"] * time_seq_na,
+  trend = "Linear",
+  parentgender = "Mothers"
+)
+
+mothers_quadratic <- data.frame(
+  time_centered = time_seq_na,
+  predicted = fixef(gender_na_quad)["(Intercept)"] + 
+              fixef(gender_na_quad)["parentgender"] + 
+              fixef(gender_na_quad)["time_centered"] * time_seq_na + 
+              fixef(gender_na_quad)["time_centered:parentgender"] * time_seq_na + 
+              fixef(gender_na_quad)["I(time_centered^2)"] * time_seq_na^2 + 
+              fixef(gender_na_quad)["parentgender:I(time_centered^2)"] * time_seq_na^2,
+  trend = "Quadratic",
+  parentgender = "Mothers"
+)
+
+#combine predictions
+trend_data_na <- rbind(fathers_linear, fathers_quadratic,
+                       mothers_linear, mothers_quadratic)
+
+#plot all predictions
+growth_na_gender <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_negaff)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_na, aes(x = time_centered, y = predicted, 
+                                      color = parentgender, linetype = trend), 
+            size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Negative Affect",
+    title = "1C. Negative Affect",
+    color = "Parent Gender",
+    linetype = "Trend"
+  ) +
+        scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  scale_linetype_manual(values = c("Linear" = "dotted", 
+                                   "Quadratic" = "solid")) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "right"
+  )
+
+#####COGNITION AND CONTROL#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+gender_cc_quad <- lmer(mp_cogcon ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_cc_quad)
+confint(gender_cc_quad, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender
+sim_slopes(gender_cc_quad, pred = "time_centered", modx = "parentgender")
+
+#visualization 
+
+# Generate a sequence of time points
+time_seq_cc <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+
+#Fathers predictions
+fathers_linear <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(gender_cc_quad)["(Intercept)"] + 
+              fixef(gender_cc_quad)["time_centered"] * time_seq_cc,
+  trend = "Linear",
+  parentgender = "Fathers"
+)
+
+fathers_quadratic <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(gender_cc_quad)["(Intercept)"] + 
+              fixef(gender_cc_quad)["time_centered"] * time_seq_cc + 
+              fixef(gender_cc_quad)["I(time_centered^2)"] * time_seq_cc^2,
+  trend = "Quadratic",
+  parentgender = "Fathers"
+)
+
+#Mothers predictions
+mothers_linear <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(gender_cc_quad)["(Intercept)"] + 
+              fixef(gender_cc_quad)["parentgender"] + 
+              fixef(gender_cc_quad)["time_centered"] * time_seq_cc + 
+              fixef(gender_cc_quad)["time_centered:parentgender"] * time_seq_cc,
+  trend = "Linear",
+  parentgender = "Mothers"
+)
+
+mothers_quadratic <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(gender_cc_quad)["(Intercept)"] + 
+              fixef(gender_cc_quad)["parentgender"] + 
+              fixef(gender_cc_quad)["time_centered"] * time_seq_cc + 
+              fixef(gender_cc_quad)["time_centered:parentgender"] * time_seq_cc + 
+              fixef(gender_cc_quad)["I(time_centered^2)"] * time_seq_cc^2 + 
+              fixef(gender_cc_quad)["parentgender:I(time_centered^2)"] * time_seq_cc^2,
+  trend = "Quadratic",
+  parentgender = "Mothers"
+)
+
+#combine predictions
+trend_data_cc <- rbind(fathers_linear, fathers_quadratic,
+                       mothers_linear, mothers_quadratic)
+
+#plot all predictions
+growth_cc_gender <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_cogcon)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_cc, aes(x = time_centered, y = predicted, 
+                                      color = parentgender, linetype = trend), 
+            size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Cognition and Control",
+    title = "1E. Cognition and Control",
+    color = "Parent Gender",
+    linetype = "Trend"
+  ) +
+        scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+  scale_linetype_manual(values = c( "Linear" = "dotted", 
+                                   "Quadratic" = "solid")) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "right"
+  )
+
+#####BODILY SENSATIONS#####
+
+#testing parent gender differences in MP Bodily Sensations
+
+# Fit the model with a time-invariant predictor
+gender_bs_quad <- lmer(mp_bodsen ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_bs_quad)
+confint(gender_bs_quad, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender
+sim_slopes(gender_bs_quad, pred = "time_centered", modx = "parentgender")
+sim_slopes(gender_bs_quad, pred = "I(time_centered^2)", modx = "parentgender")
+
+#visualization 
+
+# Generate a sequence of time points
+time_seq_bs <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+
+#Fathers predictions
+fathers_linear <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(gender_bs_quad)["(Intercept)"] + 
+              fixef(gender_bs_quad)["time_centered"] * time_seq_bs,
+  trend = "Linear",
+  parentgender = "Fathers"
+)
+
+fathers_quadratic <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(gender_bs_quad)["(Intercept)"] + 
+              fixef(gender_bs_quad)["time_centered"] * time_seq_bs + 
+              fixef(gender_bs_quad)["I(time_centered^2)"] * time_seq_bs^2,
+  trend = "Quadratic",
+  parentgender = "Fathers"
+)
+
+#Mothers predictions
+mothers_linear <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(gender_bs_quad)["(Intercept)"] + 
+              fixef(gender_bs_quad)["parentgender"] + 
+              fixef(gender_bs_quad)["time_centered"] * time_seq_bs + 
+              fixef(gender_bs_quad)["time_centered:parentgender"] * time_seq_bs,
+  trend = "Linear",
+  parentgender = "Mothers"
+)
+
+mothers_quadratic <- data.frame(
+  time_centered = time_seq_bs,
+  predicted = fixef(gender_bs_quad)["(Intercept)"] + 
+              fixef(gender_bs_quad)["parentgender"] + 
+              fixef(gender_bs_quad)["time_centered"] * time_seq_bs + 
+              fixef(gender_bs_quad)["time_centered:parentgender"] * time_seq_bs + 
+              fixef(gender_bs_quad)["I(time_centered^2)"] * time_seq_bs^2 + 
+              fixef(gender_bs_quad)["parentgender:I(time_centered^2)"] * time_seq_bs^2,
+  trend = "Quadratic",
+  parentgender = "Mothers"
+)
+
+#combine predictions
+trend_data_bs <- rbind(fathers_linear, fathers_quadratic,
+                       mothers_linear, mothers_quadratic)
+
+#plot all predictions
+growth_bs_gender <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_bodsen)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_bs, aes(x = time_centered, y = predicted, 
+                                      color = parentgender, linetype = trend), 
+            size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Bodily Sensations",
+    title = "1B. Bodily Sensations",
+    color = "Parent Gender",
+    linetype = "Trend"
+  ) +
+        scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+       scale_y_continuous(
+    limits = c(0, 100)  
+  ) +
+  scale_linetype_manual(values = c( "Linear" = "dotted", 
+                                   "Quadratic" = "solid")) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "right"
+  )
+
+#####SOCIAL CONNECTION#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+gender_sc_quad <- lmer(mp_soccon ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+                        (1 | CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(gender_sc_quad)
+confint(gender_sc_quad, method = "Wald")
+
+sc_quad_model <- lmer(mp_soccon ~ time_centered + I(time_centered^2) + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE
+)
+
+gender_sc_quad <- lmer(mp_soccon ~ time_centered * parentgender +  I(time_centered^2) * parentgender + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(gender_sc_quad)
+confint(gender_sc_quad, method = "Wald")
+
+#visualization 
+
+# Generate a sequence of time points
+time_seq_sc <- seq(min(MP_long_bothCG$time_centered, na.rm = TRUE), max(MP_long_bothCG$time_centered, na.rm = TRUE), length.out = 100)
+
+#Fathers predictions
+fathers_linear <- data.frame(
+  time_centered = time_seq_sc,
+  predicted = fixef(gender_sc_quad)["(Intercept)"] + 
+              fixef(gender_sc_quad)["time_centered"] * time_seq_sc,
+  trend = "Linear",
+  parentgender = "Fathers"
+)
+
+fathers_quadratic <- data.frame(
+  time_centered = time_seq_cc,
+  predicted = fixef(gender_sc_quad)["(Intercept)"] + 
+              fixef(gender_sc_quad)["time_centered"] * time_seq_sc + 
+              fixef(gender_sc_quad)["I(time_centered^2)"] * time_seq_sc^2,
+  trend = "Quadratic",
+  parentgender = "Fathers"
+)
+
+#Mothers predictions
+mothers_linear <- data.frame(
+  time_centered = time_seq_sc,
+  predicted = fixef(gender_sc_quad)["(Intercept)"] + 
+              fixef(gender_sc_quad)["parentgender"] + 
+              fixef(gender_sc_quad)["time_centered"] * time_seq_sc + 
+              fixef(gender_sc_quad)["time_centered:parentgender"] * time_seq_sc,
+  trend = "Linear",
+  parentgender = "Mothers"
+)
+
+mothers_quadratic <- data.frame(
+  time_centered = time_seq_sc,
+  predicted = fixef(gender_sc_quad)["(Intercept)"] + 
+              fixef(gender_sc_quad)["parentgender"] + 
+              fixef(gender_sc_quad)["time_centered"] * time_seq_sc + 
+              fixef(gender_sc_quad)["time_centered:parentgender"] * time_seq_sc + 
+              fixef(gender_sc_quad)["I(time_centered^2)"] * time_seq_sc^2 + 
+              fixef(gender_sc_quad)["parentgender:I(time_centered^2)"] * time_seq_sc^2,
+  trend = "Quadratic",
+  parentgender = "Mothers"
+)
+
+#combine predictions
+trend_data_sc <- rbind(fathers_linear, fathers_quadratic,
+                       mothers_linear, mothers_quadratic)
+
+#plot all predictions
+growth_sc_gender <- ggplot(MP_long_bothCG, aes(x = time_centered, y = mp_soccon)) +
+  geom_line(aes(group = CG_id), color = "grey80", alpha = 0.5, size = 0.4) +
+  geom_point(alpha = 0.4, color = "grey70", size = 2) +  # Observed data
+  geom_line(data = trend_data_sc, aes(x = time_centered, y = predicted, 
+                                      color = parentgender, linetype = trend), 
+            size = 1.2) +  # Trend lines
+  labs(
+    x = "Time (months)",
+    y = "Social Connection",
+    title = "1D. Social Connection",
+    color = "Parent Gender",
+    linetype = "Trend"
+  ) +
+        scale_x_continuous(
+    breaks = c(-1.75, -0.75, 0.25, 1.25, 2.25),  #change centered values to actual months for visualization
+    labels = c("1", "6", "12", "18", "36")
+  ) +
+     scale_y_continuous(
+    limits = c(0, 100)  
+  ) +
+  scale_linetype_manual(values = c("Linear" = "dotted", 
+                                   "Quadratic" = "solid")) +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 18),
+    plot.title = element_text(hjust = 0, size = 18),
+    legend.position = "right"
+  )
+
+#growth_gender <- growth_mp_gender + growth_bs_gender + growth_na_gender + growth_sc_gender + growth_cc_gender + 
+  plot_layout(ncol = 3, guides = "collect") & 
+  theme(
+    legend.position = "bottom", 
+    text = element_text(size = 26),  # General text size
+    plot.title = element_text(size = 26)  # Adjust title size specifically
+  )
+#ggsave("growth_gender.png", plot = growth_gender, width = 15, height = 10, dpi = 300)
+
+```
+#=================================================================### Aim 2 - MP at 36 months
+```{r}
+
+MP_36_long <- MP_long_bothCG %>%
+  dplyr::filter(timepoint == 36) %>%
+  dplyr::select(family_id, CG_id, CG, parentgender, mp_negaff, mp_cogcon, mp_bodsen, mp_soccon, edu) %>%
+  dplyr::mutate(across(
+    .cols = starts_with("mp_"),
+    .fns = ~ scale(.)[,1], 
+    .names = "Z{.col}"
+  )) %>%
+  tidyr::pivot_longer(
+    cols = starts_with("Zmp_"),
+    names_to = "scale",
+    values_to = "score"
+  ) %>%
+   dplyr::select(family_id, CG_id, CG, parentgender, scale, score, edu) %>% 
+  dplyr::mutate(scale=as.factor(scale))
+  
+#contrasts (effect coded)
+contrasts(MP_36_long$scale) <- contr.sum(4) * 0.25
+contrasts(MP_36_long$scale)
+
+#mixed effects model with fixed effects of parent gender, subscale, parent gender x subscale, and random effects of participant ID and family ID
+model_mp_36 <- lmer(
+  score ~ parentgender * scale + edu + (1 | family_id/CG_id),
+  data = MP_36_long, REML = FALSE
+)
+summary(model_mp_36)
+performance(model_mp_36)
+
+#omnibus interaction between gender and scale (by doing ANOVA) (report omnibus ANOVA of model then emmeans)
+anova(model_mp_36)
+
+#simple effects
+emm <- emmeans(model_mp_36, ~ parentgender | scale)
+contrast(emm, method = list("parentgender1 - parentgender0" = c(-1, 1)))
+
+#calculate cohen's d for gender differences
+cohens_d_total <-effsize::cohen.d(MP_36months_wide$mp_total ~ MP_36months_wide$CG, conf.level = 0.90)
+print(cohens_d_total)
+
+cohens_d_negaff <-effsize::cohen.d(MP_36months_wide$mp_negaff ~ MP_36months_wide$CG, conf.level = 0.90)
+print(cohens_d_negaff)
+
+cohens_d_cogcon <-effsize::cohen.d(MP_36months_wide$mp_cogcon ~ MP_36months_wide$CG, conf.level = 0.90)
+print(cohens_d_cogcon)
+
+cohens_d_bodsen <-effsize::cohen.d(MP_36months_wide$mp_bodsen ~ MP_36months_wide$CG, conf.level = 0.90)
+print(cohens_d_bodsen)
+
+cohens_d_soccon <-effsize::cohen.d(MP_36months_wide$mp_soccon ~ MP_36months_wide$CG, conf.level = 0.90)
+print(cohens_d_soccon)
+
+```
+#=================================================================### Aim 3 - Descriptives
+```{r}
+
+MP_kidi_pem <- MP_long_bothCG %>%
+  filter(timepoint == 1)
+
+MP_kidi_pem36 <- MP_long_bothCG %>%
+  filter(timepoint == 36)
+
+#####KIDI######
+
+#Associations at 1 and 36 months
+cor.test(MP_kidi_pem$kidi_total_correct, MP_kidi_pem$mp_total)
+cor.test(MP_kidi_pem36$kidi_total_correct, MP_kidi_pem36$mp_total)
+
+MP_KIDI_1 <- ggplot(MP_kidi_pem, aes(x = kidi_total_correct, y = mp_total)) +
+  geom_point() +  # Plot the points
+  geom_smooth(method = "lm", se = TRUE, color = "black", size = 2) + 
+  labs(x = "Knowledge of infant development",
+       y = "Mind perception total, 1 mo") +
+  theme_minimal() +
+  annotate("text", x = 4, y = 80, label = expression(paste(italic(r), " = .11")),
+            color = "black", size = 6, hjust = 0,
+           parse = TRUE) +
+  theme(axis.title.x = element_text(size = 18),
+        axis.title.y = element_text(size = 18))
+
+MP_KIDI_36 <- ggplot(MP_kidi_pem36, aes(x = kidi_total_correct, y = mp_total)) +
+  geom_point() +  # Plot the points
+  geom_smooth(method = "lm", se = TRUE, color = "black", size = 2) + 
+  labs(x = "Knowledge of infant development",
+       y = "Mind perception total, 36 mo") +
+  theme_minimal() +
+  annotate("text", x = 4, y = 95, label = expression(paste(italic(r), " = .19")), 
+            color = "black", size = 6, hjust = 0,
+           parse = TRUE) +
+  theme(axis.title.x = element_text(size = 18),
+        axis.title.y = element_text(size = 18))
+
+KIDI_MP <- (MP_KIDI_1 | MP_KIDI_36 ) 
+ggsave("association_KIDIMP_R1.png", KIDI_MP, width = 10, height = 5, dpi = 300)
+
+#Gender differences
+
+#z score KIDI
+MP_kidi_pem <- MP_kidi_pem %>%
+  dplyr::mutate(
+    Zkidi_tot_c = scale(kidi_total_correct))
+
+#regressions with CR-SE
+kidi_gender <- lm(Zkidi_tot_c ~ parentgender, data=MP_kidi_pem)
+kidi_gender_c <- coeftest(kidi_gender, vcov = vcovCL, cluster = ~ family_id)
+kidi_gender_c
+confint(kidi_gender_c)
+
+#cohen's d
+cohens_dkidi <- effsize::cohen.d(MP_kidi_pem$kidi_total_correct ~ MP_kidi_pem$parentgender, conf.level = 0.95)
+cohens_dkidi$estimate <- abs(cohens_dkidi$estimate)
+cohens_dkidi$conf.int <- abs(cohens_dkidi$conf.int)
+print(cohens_dkidi)
+
+KIDI_plot <- ggplot(MP_kidi_pem, aes(x = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")), 
+                              y = kidi_total_correct, 
+                              fill = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")),
+                              color = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")))) +
+  ggdist::stat_halfeye(adjust = .5, width = .3, .width = 0, justification = -.3, point_colour = NA) + 
+  geom_boxplot(width = .1, outlier.shape = NA, color = "black") +  
+  geom_point(aes(x = as.numeric(factor(parentgender, levels = c(1, 0))) - 0.22),
+           position = position_jitter(width = 0.08, height = 0.4, seed = 1),
+           alpha = 0.5) + 
+  xlab("Parent gender") + ylab("Knowledge of Infant Development") +
+  ggtitle("2A. Knowledge of Infant Development (1-mo)") +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 14),
+    plot.title = element_text(hjust = 0, size = 14),
+    legend.position = "none"
+  ) +
+    scale_fill_discrete(name = "Parent gender") +
+    scale_color_discrete(guide = "none") +
+    ylim(0, 20)
+
+#####PEM######
+
+#Associations at 1 and 36 months
+cor.test(MP_kidi_pem$pem_sum, MP_kidi_pem$mp_total)
+cor.test(MP_kidi_pem36$pem_sum, MP_kidi_pem36$mp_total)
+
+MP_PEM_1 <- ggplot(MP_kidi_pem, aes(x = pem_sum, y = mp_total)) +
+  geom_point() +  # Plot the points
+  geom_smooth(method = "lm", se = TRUE, color = "black", size = 2) + 
+  labs(x = "Parental empathy",
+       y = "Mind perception total, 1 mo") +
+  theme_minimal() +
+  annotate("text", x = 50, y = 85, label = expression(paste(italic(r), " = .16")), 
+            color = "black", size = 6, hjust = 0,
+           parse = TRUE) +
+  theme(axis.title.x = element_text(size = 18),
+        axis.title.y = element_text(size = 18))
+
+MP_PEM_36 <- ggplot(MP_kidi_pem36, aes(x = pem_sum, y = mp_total)) +
+  geom_point() +  # Plot the points
+  geom_smooth(method = "lm", se = TRUE, color = "black", size = 2) + 
+  labs(x = "Parental empathy",
+       y = "Mind perception total, 36 mo") +
+  theme_minimal() +
+  annotate("text", x = 45, y = 85, label = expression(paste(italic(r), " = .31")), 
+            color = "black", size = 6, hjust = 0,
+           parse = TRUE) +
+  theme(axis.title.x = element_text(size = 18),
+        axis.title.y = element_text(size = 18))
+
+MP_PEM <- (MP_PEM_1 | MP_PEM_36 ) 
+#ggsave("association_PEMMP_R1.png", MP_PEM, width = 10, height = 5, dpi = 300)
+
+#Gender differences
+
+#z score KIDI
+MP_kidi_pem <- MP_kidi_pem %>%
+  dplyr::mutate(
+    Zpem_tot = scale(pem_sum))
+
+#regressions with CR-SE
+pem_gender <- lm(Zpem_tot ~ parentgender, data=MP_kidi_pem)
+pem_gender_c <- coeftest(pem_gender, vcov = vcovCL, cluster = ~ family_id)
+pem_gender_c
+confint(pem_gender_c)
+
+cohens_dpem <- effsize::cohen.d(MP_kidi_pem$pem_sum ~ MP_kidi_pem$parentgender, conf.level = 0.95)
+cohens_dpem$estimate <- abs(cohens_dpem$estimate)
+cohens_dpem$conf.int <- abs(cohens_dpem$conf.int)
+print(cohens_dpem)
+
+pem_tot_plot <- ggplot(MP_kidi_pem, aes(x = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")), 
+                              y = pem_sum, 
+                              fill = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")),
+                              color = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")))) +
+  ggdist::stat_halfeye(adjust = .5, width = .3, .width = 0, justification = -.3, point_colour = NA) + 
+  geom_boxplot(width = .1, outlier.shape = NA, color = "black") +  
+  geom_point(aes(x = as.numeric(factor(parentgender, levels = c(1, 0))) - 0.22),
+           position = position_jitter(width = 0.08, height = 0.4, seed = 1),
+           alpha = 0.5) + 
+  xlab("Parent gender") + ylab("Parental empathy") +
+  ggtitle("2B. Parental Empathy (1-mo)") +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 14),
+    plot.title = element_text(hjust = 0, size = 14),
+    legend.position = "none"
+  ) +
+    scale_fill_discrete(name = "Parent gender") +
+    scale_color_discrete(guide = "none") 
+
+#####PRF######
+
+MP_prf <- MP_long_bothCG %>%
+  filter(timepoint == 18)
+MP_prf_36 <- MP_long_bothCG %>%
+  filter(timepoint == 36)
+
+#Associations between PRF and MP at 36 months
+cor.test(MP_prf_36$prfq_sum, MP_prf_36$mp_total)
+
+MP_prf_36 <- ggplot(MP_prf_36, aes(x = prfq_sum, y = mp_total)) +
+  geom_point() +  # Plot the points
+  geom_smooth(method = "lm", se = TRUE, color = "black", size = 2) + 
+  labs(x = "Interest and curiosity",
+       y = "Mind perception total, 36 mo") +
+  theme_minimal() +
+  annotate("text", x = 17, y = 92, label = expression(paste(italic(r), " = .39")), 
+           color = "black", size = 6, hjust = 0,
+           parse = TRUE) +
+   theme(axis.title.x = element_text(size = 18),
+        axis.title.y = element_text(size = 18))
+ggsave("association_PRFMP_R1.png", MP_prf_36, width = 5, height = 5, dpi = 300)
+
+#Gender differences
+
+#z score KIDI
+MP_prf <- MP_prf %>%
+  dplyr::mutate(
+    Zprfq = scale(prfq_sum))
+
+#regressions with CR-SE
+prfq_gender <- lm(Zprfq ~ parentgender, data=MP_prf)
+prfq_gender_c <- coeftest(prfq_gender, vcov = vcovCL, cluster = ~ family_id)
+prfq_gender_c
+confint(prfq_gender_c)
+
+#cohen's d
+cohens_dprfq <- effsize::cohen.d(MP_prf$prfq_sum ~ MP_prf$parentgender, conf.level = 0.95)
+cohens_dprfq$estimate <- abs(cohens_dprfq$estimate)
+cohens_dprfq$conf.int <- abs(cohens_dprfq$conf.int)
+print(cohens_dprfq)
+
+prfq_plot <- ggplot(MP_prf, aes(x = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")), 
+                              y = prfq_sum, 
+                              fill = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")),
+                              color = factor(parentgender, levels = c(1, 0), labels = c("Mothers", "Fathers")))) +
+  ggdist::stat_halfeye(adjust = .5, width = .3, .width = 0, justification = -.3, point_colour = NA) + 
+  geom_boxplot(width = .1, outlier.shape = NA, color = "black") +  
+  geom_point(aes(x = as.numeric(factor(parentgender, levels = c(1, 0))) - 0.22),
+           position = position_jitter(width = 0.08, height = 0.4, seed = 1),
+           alpha = 0.5) + 
+  xlab("Parent gender") + ylab("Interest and curiosity") +
+  ggtitle("2C. Interest and Curiosity (18-mo)") +
+  theme_minimal() +
+  theme(
+    text = element_text(size = 14),
+    plot.title = element_text(hjust = 0, size = 14),
+    legend.position = "none"
+  ) +
+    scale_fill_discrete(name = "Parent gender") +
+    scale_color_discrete(guide = "none") 
+
+genderdiff_drivers <- KIDI_plot + pem_tot_plot + prfq_plot +
+  plot_layout(ncol = 3)
+
+ggsave("~/Downloads/SEA Lab/Papers/Mind perception/PPB-BABIES paper/BABIES/genderdiff_drivers.png", plot = genderdiff_drivers, width = 15, height = 5, dpi = 300)
+
+```
+#=================================================================### Aim 3 - Mediation model 
+```{r}
+  
+Alldata_mp1 <- MP_long_bothCG %>%
+  filter(timepoint == 1) %>%
+  dplyr::select(family_id, CG_id, CG, parentgender, mp_total, kidi_total_correct, pem_sum, prfq_sum, edu, child_sex) %>%
+  dplyr::rename(mp_total_1 = mp_total) 
+Alldata_mp36 <- MP_long_bothCG %>%
+  filter(timepoint == 36) %>%
+  dplyr::select(family_id, CG_id, mp_total) %>%
+  dplyr::rename(mp_total_36 = mp_total) 
+
+Alldata_wide <- Alldata_mp1 %>%
+  full_join(Alldata_mp36, by = c("family_id", "CG_id")) 
+
+fullSEM <- '  
+  # Direct associations between parent gender and both outcomes
+  mp_total_36 ~ c1*parentgender + b1*kidi_total_correct + b2*pem_sum + b3*prfq_sum + edu + child_sex
+  mp_total_1  ~ c2*parentgender + b4*kidi_total_correct + b5*pem_sum + edu + child_sex
+
+  # Association between parent gender and each mediator
+  kidi_total_correct ~ a1*parentgender + edu + child_sex
+  pem_sum ~ a2*parentgender + edu + child_sex
+  prfq_sum ~ a3*parentgender + edu + child_sex
+  
+  # Associations between mediators
+  kidi_total_correct ~ pem_sum 
+  kidi_total_correct ~ prfq_sum 
+  pem_sum ~ prfq_sum
+  
+  # Associations between DVs
+  mp_total_1 ~ mp_total_36
+  
+  # Indirect effects for mp_total_36
+  indirect_kidi_36 := a1 * b1
+  indirect_pem_36 := a2 * b2
+  indirect_prfq_36 := a3 * b3
+  total_indirect_36 := indirect_kidi_36 + indirect_pem_36 + indirect_prfq_36
+  total_36 := c1 + total_indirect_36
+
+  # Indirect effects for mp_total_1
+  indirect_kidi_1 := a1 * b4
+  indirect_pem_1 := a2 * b5
+  total_indirect_1 := indirect_kidi_1 + indirect_pem_1
+  total_1 := c2 + total_indirect_1
+'
+
+fitall <- sem(fullSEM, data = Alldata_wide, missing = "FIML", estimator = "MLR", fixed.x = TRUE, cluster = "family_id")
+summary(fitall, standardized = TRUE, fit.measures = TRUE, ci = TRUE)
+
+standardizedSolution(fitall, type = "std.nox") %>%   # or "std.all"
+  filter(op == "~") %>%
+  select(lhs, op, rhs, est.std, se, z, pvalue, ci.lower, ci.upper) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+#running indirects on bootstraps
+mallbs <- sem(fitall, data = Alldata_wide, missing = "FIML" , se = "bootstrap", bootstrap = 5000)
+summary(mallbs, fit.measure = TRUE, standardized = TRUE)
+parameterEstimates(mallbs, se = TRUE, ci = TRUE, level = .95, boot.ci.type = "bca.simple")
+
+```
+
+#=================================================================### Suppl analyses with child sex
+
+```{r}
+
+#rescale child sex so that Female = 1, Male = 0
+MP_long_bothCG$childsex <- ifelse(MP_long_bothCG$child_sex == "Female", 1,
+                                ifelse(MP_long_bothCG$child_sex == "Male", 0, NA))
+
+#####MP TOTAL#####
+
+gender_tot_quad_cs <- lmer(
+  mp_total ~ time_centered * parentgender + I(time_centered^2) * parentgender +
+             childsex +
+             (time_centered | CG_id) + (1 | family_id),
+             data = MP_long_bothCG, REML = FALSE)
+
+summary(gender_tot_quad_cs)
+confint(gender_tot_quad_cs, method = "Wald")
+
+#####NEGATIVE AFFECT#####
+
+#testing parent gender differences in MP Negative Affect (quadratic growth)
+gender_na_quad_cs <- lmer(
+  mp_negaff ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              childsex +
+              (time_centered | CG_id) + (1 | family_id), 
+              data = MP_long_bothCG, REML = FALSE)
+summary(gender_na_quad_cs)
+confint(gender_na_quad_cs, method = "Wald")
+
+#####COGNITION AND CONTROL#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+gender_cc_quad_sc <- lmer(
+  mp_cogcon ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              childsex +
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_cc_quad_sc)
+confint(gender_cc_quad_sc, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender
+sim_slopes(gender_cc_quad_sc, pred = "time_centered", modx = "parentgender")
+
+#####BODILY SENSATIONS#####
+
+#testing parent gender differences in MP Bodily Sensations
+
+gender_bs_quad_sc <- lmer(
+  mp_bodsen ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              childsex +
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_bs_quad_sc)
+confint(gender_bs_quad_sc, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender 
+sim_slopes(gender_bs_quad_sc, pred = "time_centered", modx = "parentgender")
+sim_slopes(gender_bs_quad_sc, pred = "I(time_centered^2)", modx = "parentgender")
+
+#####SOCIAL CONNECTION#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+
+gender_sc_quad_sc <- lmer(mp_soccon ~ time_centered * parentgender +  I(time_centered^2) * parentgender + childsex + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(gender_sc_quad_sc)
+confint(gender_sc_quad_sc, method = "Wald")
+
+```
+
+#=================================================================### Suppl analyses with parent education
+
+```{r}
+
+
+#####MP TOTAL#####
+
+gender_tot_quad_edu <- lmer(
+  mp_total ~ time_centered * parentgender + I(time_centered^2) * parentgender +
+             edu +
+             (time_centered | CG_id) + (1 | family_id),
+             data = MP_long_bothCG, REML = FALSE)
+
+summary(gender_tot_quad_edu)
+confint(gender_tot_quad_edu, method = "Wald")
+
+#####NEGATIVE AFFECT#####
+
+#testing parent gender differences in MP Negative Affect (quadratic growth)
+gender_na_quad_edu <- lmer(
+  mp_negaff ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              edu +
+              (time_centered | CG_id) + (1 | family_id), 
+              data = MP_long_bothCG, REML = FALSE)
+summary(gender_na_quad_edu)
+confint(gender_na_quad_edu, method = "Wald")
+
+#####COGNITION AND CONTROL#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+gender_cc_quad_edu <- lmer(
+  mp_cogcon ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              edu +
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_cc_quad_edu)
+confint(gender_cc_quad_edu, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender
+sim_slopes(gender_cc_quad_edu, pred = "time_centered", modx = "parentgender")
+
+#####BODILY SENSATIONS#####
+
+#testing parent gender differences in MP Bodily Sensations
+
+gender_bs_quad_edu <- lmer(
+  mp_bodsen ~ time_centered * parentgender + I(time_centered^2) * parentgender + 
+              edu +
+                    (time_centered | CG_id) + (1 | family_id), 
+                   data = MP_long_bothCG, REML = FALSE)
+summary(gender_bs_quad_edu)
+confint(gender_bs_quad_edu, method = "Wald")
+
+# Get the simple slope estimates for each level of parentgender 
+sim_slopes(gender_bs_quad_edu, pred = "time_centered", modx = "parentgender")
+sim_slopes(gender_bs_quad_edu, pred = "I(time_centered^2)", modx = "parentgender")
+
+#####SOCIAL CONNECTION#####
+
+#testing parent gender differences in MP Cognition and Control (quadratic growth)
+
+gender_sc_quad_edu <- lmer(mp_soccon ~ time_centered * parentgender +  I(time_centered^2) * parentgender + edu + (time_centered || CG_id) + (1 | family_id), data = MP_long_bothCG, REML = FALSE)
+summary(gender_sc_quad_edu)
+confint(gender_sc_quad_edu, method = "Wald")
+
+```
+
+#=================================================================### Test whether attrition was systematic
+
+```{r}
+
+n_waves <- MP_long_bothCG %>%
+  dplyr::filter(!is.na(mp_total)) %>%
+  dplyr::count(CG_id, family_id, parentgender, name = "n_waves")
+
+base <- MP_long_bothCG %>%
+  dplyr::distinct(CG_id, .keep_all = TRUE) %>%            # demographics repeated across rows
+  dplyr::select(CG_id, age, edu, annualinc, race, ethnicity)
+mp1 <- MP_long_bothCG %>% filter(timepoint == 1) %>% select(CG_id, mp1 = mp_total)
+
+att <- n_waves %>% left_join(base, by = "CG_id") %>% left_join(mp1, by = "CG_id")
+
+#one model with family-clustered SEs
+m <- lm(n_waves ~ parentgender + age + edu + annualinc, data = att)
+coeftest(m, vcov = vcovCL, cluster = ~ family_id)
+
+```
+
+#=================================================================### Aim 1 - gender differences replicated with REML
+
+```{r}
+
+#ML models 
+models_ml <- list(
+  total  = gender_mp_quad,
+  bodsen = gender_bs_quad,
+  negaff = gender_na_quad,
+  soccon = gender_sc_quad,
+  cogcon = gender_cc_quad
+)
+
+#Refit each with REML 
+models_reml <- lapply(models_ml, \(m)
+  update(m, REML = TRUE, control = lmerControl(optimizer = "bobyqa")))
+
+#Comparison function
+compare_reml <- function(ml, reml) {
+  a <- summary(ml)$coefficients
+  b <- summary(reml)$coefficients
+  tibble(
+    term     = rownames(a),
+    est_ML   = a[, "Estimate"],   est_REML = b[, "Estimate"],
+    se_ML    = a[, "Std. Error"], se_REML  = b[, "Std. Error"],
+    p_ML     = a[, "Pr(>|t|)"],   p_REML   = b[, "Pr(>|t|)"]
+  ) %>%
+    mutate(
+      est_diff   = est_REML - est_ML,
+      sig_change = (p_ML < .05) != (p_REML < .05)
+    ) %>%
+    mutate(across(where(is.numeric), ~ round(.x, 3)))
+}
+
+# 4. Compare each model
+comparisons <- Map(compare_reml, models_ml, models_reml)
+comparisons
+
+#Any change in significance?
+bind_rows(comparisons, .id = "model") %>% filter(sig_change)
+
+#Largest absolute difference in estimates
+max(abs(bind_rows(comparisons)$est_diff))
+
+```
+
+#=================================================================### Aim 1 - gender differences FDR correction
+
+```{r}
+
+models_ml <- list(
+  total  = gender_mp_quad,
+  bodsen = gender_bs_quad,
+  negaff = gender_na_quad,
+  soccon = gender_sc_quad,
+  cogcon = gender_cc_quad
+)
+
+gender_terms <- c("parentgender", "time:parentgender", "parentgender:I(time^2)")
+
+growth_p <- bind_rows(lapply(names(models_ml), \(nm) {
+  co <- summary(models_ml[[nm]])$coefficients
+  rn <- rownames(co)
+  terms <- c(
+    intercept = rn[rn == "parentgender"],
+    linear    = rn[grepl("parentgender", rn) & grepl("time_centered", rn) & !grepl("\\^2", rn)],
+    quadratic = rn[grepl("parentgender", rn) & grepl("\\^2", rn)]
+  )
+  tibble(model  = nm,
+         effect = names(terms),
+         term   = terms,
+         est    = co[terms, "Estimate"],
+         p      = co[terms, "Pr(>|t|)"])
+}))
+
+growth_fdr <- growth_p %>%
+  group_by(term) %>%
+  mutate(p_fdr = p.adjust(p, method = "BH")) %>%
+  ungroup() %>%
+  mutate(across(c(est, p, p_fdr), ~ round(.x, 3)),
+         survives = p_fdr < .05)
+
+growth_fdr
+
+```
+
+#=================================================================### Aim 2 -  FDR correction
+
+```{r}
+
+emm_36 <- emmeans(model_mp_36, ~ parentgender | scale, lmer.df = "satterthwaite")
+
+s36_fdr <- summary(contrast(emm_36,
+                            method = list("parentgender1 - parentgender0" = c(-1, 1)))) %>%
+  as_tibble() %>%
+  mutate(p_fdr = p.adjust(p.value, method = "BH")) %>%
+  mutate(across(c(estimate, SE, df, t.ratio, p.value, p_fdr), ~ round(.x, 3)),
+         survives = p_fdr < .05)
+
+s36_fdr
+
+```
